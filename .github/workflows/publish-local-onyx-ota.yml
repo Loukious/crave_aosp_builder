@@ -12,11 +12,11 @@ concurrency:
 
 jobs:
   sourceforge-upload:
-    runs-on: [self-hosted, Linux, X64, onyx-ota-local-20261201]
+    runs-on: [self-hosted, Linux, X64, onyx-ota-local-20261202]
     timeout-minutes: 240
     env:
-      ZIP: /home/loukious/Android/custom-rom/out/target/product/onyx/EvolutionX-17.0-20261201-onyx-12.4-Unofficial.zip
-      ROM_NAME: EvolutionX-17.0-20261201-onyx-12.4-Unofficial.zip
+      ZIP: /home/loukious/Android/custom-rom/out/target/product/onyx/EvolutionX-17.0-20261202-onyx-12.4-Unofficial.zip
+      ROM_NAME: EvolutionX-17.0-20261202-onyx-12.4-Unofficial.zip
     steps:
       - name: Verify exact completed package
         shell: bash
@@ -50,7 +50,7 @@ jobs:
           import os
           from pathlib import Path
 
-          build_dir = Path('/home/loukious/Android/build-logs/rom-onyx-packaging-20261201T095114Z-gs2mrp')
+          build_dir = Path('/home/loukious/Android/build-logs/rom-onyx-20261202T210227Z-trs9v0')
           if (build_dir / 'build.exit').read_text().strip() != '0':
               raise SystemExit('Local ROM build did not complete successfully')
           product_out = Path(os.environ['ZIP']).parent
@@ -64,12 +64,13 @@ jobs:
               raise SystemExit('Unexpected local kernel build')
           print('Completed local ROM build and Balanced 6.18.65 kernel verified')
           PY
-          test "$(stat -c '%s' "$ZIP")" = 5006120721
-          echo '1e480e6082160c6596812930617469145cd82be12d2323d905b9ce7bc7d34d8a  '"$ZIP" | sha256sum -c -
+          test "$(stat -c '%s' "$ZIP")" = 5007011498
+          echo 'f0d7d9e69c542a6ac3537b1d37cc21c5a9124df8d623bcc2999fed6246205eb6  '"$ZIP" | sha256sum -c -
           metadata="$(unzip -p "$ZIP" META-INF/com/android/metadata)"
           grep -qx 'pre-device=onyx' <<< "$metadata"
           grep -qx 'ota-type=AB' <<< "$metadata"
-          grep -qx 'post-timestamp=1796118681' <<< "$metadata"
+          grep -qx 'post-timestamp=1796245358' <<< "$metadata"
+          grep -qx 'post-security-patch-level=2026-12-01' <<< "$metadata"
       - name: Upload verified package to SourceForge
         shell: bash
         env:
@@ -113,21 +114,21 @@ jobs:
           SLUG = 'Loukious/crdroid_onyx_patches'
           # Older installed ROMs keep the legacy branch URL in their Updater APK.
           BRANCHES = ('evolution-cnb-onyx618', 'evolution-cnb')
-          EXPECTED_NAME = 'EvolutionX-17.0-20261201-onyx-12.4-Unofficial.zip'
-          EXPECTED_SIZE = 5006120721
-          EXPECTED_SHA256 = '1e480e6082160c6596812930617469145cd82be12d2323d905b9ce7bc7d34d8a'
-          EXPECTED_TIMESTAMP = 1796118681
+          EXPECTED_NAME = 'EvolutionX-17.0-20261202-onyx-12.4-Unofficial.zip'
+          EXPECTED_SIZE = 5007011498
+          EXPECTED_SHA256 = 'f0d7d9e69c542a6ac3537b1d37cc21c5a9124df8d623bcc2999fed6246205eb6'
+          EXPECTED_TIMESTAMP = 1796245358
           FEED_PATH = 'ota/onyx.json'
           CHANGELOG_PATH = 'changelogs/onyx.txt'
           TITLE = 'Evolution X 17.0 — POCO F7 (onyx) — unofficial builds by Loukious'
           OLD_TITLE = 'Evolution X 16.0 — POCO F7 (onyx) — unofficial builds by Loukious'
           FORUM = 'https://github.com/Loukious/crave_aosp_builder/discussions'
           CHANGELOG_ENTRY = (
-              '2026-12-01 (12.4)\n'
-              '- Update the Balanced kernel to Linux 6.18.65.\n'
-              '- Fix a USB tethering teardown hang that could require a reboot.\n'
-              '- Sync Evolution X sources, including the merged Now Playing fix.\n'
-              '- Rebase the Onyx brightness and Evolver OTG patches.\n\n'
+              '2026-12-02 (12.4)\n'
+              '- Include the December 2026 Android security patch level.\n'
+              '- Sync Evolution X sources, including the updated dual-shade gestures\n'
+              '  and header controls.\n'
+              '- Rebase the Onyx brightness gesture fix for the updated Quick Settings.\n\n'
           )
 
           class GitHubError(RuntimeError):
@@ -186,7 +187,7 @@ jobs:
                   'paypal': 'https://buymeacoffee.com/loukious',
                   'github': 'Loukious',
                   'os_sdk_level': 37,
-                  'os_patch_level': '2026-11-01',
+                  'os_patch_level': '2026-12-01',
               })
               return item
 
@@ -212,7 +213,7 @@ jobs:
                   return previous
               headings = list(re.finditer(r'(?m)^(\d{4}-\d{2}-\d{2}) \([^\n]+\)$', previous))
               insertion = next((match.start() for match in headings
-                                if match.group(1) <= '2026-12-01'), len(previous))
+                                if match.group(1) <= '2026-12-02'), len(previous))
               prefix, suffix = previous[:insertion], previous[insertion:]
               if not prefix:
                   prefix = TITLE + '\n' + FORUM + '\n\n'
@@ -252,7 +253,7 @@ jobs:
                   })
                   identity = {'name': 'onyx-ci', 'email': 'ci@users.noreply.github.com'}
                   published = api(token, 'POST', f'repos/{SLUG}/git/commits', {
-                      'message': 'ota: onyx local build 2026-12-01 (12.4)',
+                      'message': 'ota: onyx local build 2026-12-02 (12.4)',
                       'tree': tree['sha'], 'parents': [base],
                       'author': identity, 'committer': identity,
                   })
