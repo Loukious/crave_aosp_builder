@@ -1,288 +1,73 @@
 name: Publish verified local Onyx OTA
+run-name: Onyx OTA ${{ inputs.build_id }}
 
 on:
   workflow_dispatch:
+    inputs:
+      build_id:
+        description: ID of the staged local build
+        type: string
+        required: true
+      sha256:
+        description: Expected SHA-256 of the OTA ZIP
+        type: string
+        required: true
+      verify_only:
+        description: Verify the bundle and preview feed changes
+        type: boolean
+        default: false
+      github_release:
+        description: Publish the changelog and download link as a GitHub Release
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write  # For the optional GitHub Release announcement.
 
 concurrency:
   group: crave-build
   cancel-in-progress: false
 
 jobs:
-  sourceforge-upload:
-    runs-on: [self-hosted, Linux, X64, onyx-ota-local-20261208]
+  publish-ota:
+    runs-on: [self-hosted, Linux, X64, onyx-ota-local]
     timeout-minutes: 240
     env:
-      ZIP: /home/loukious/Android/custom-rom/out/target/product/onyx/EvolutionX-17.0-20261208-onyx-12.5-Unofficial.zip
-      ROM_NAME: EvolutionX-17.0-20261208-onyx-12.5-Unofficial.zip
+      ONYX_OTA_STAGING_ROOT: ${{ vars.ONYX_OTA_STAGING_ROOT }}
     steps:
-      - name: Verify exact completed package
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify staged Onyx OTA
+        shell: bash
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: >-
+          python3 scripts/onyx-ota.py verify --build-id "$BUILD_ID"
+          --sha256 "$EXPECTED_SHA256" --state "$RUNNER_TEMP/onyx-ota.json"
+      - name: Preview OTA feed and changelog changes
         shell: bash
         env:
           PATCHES_TOKEN: ${{ secrets.PATCHES_TOKEN }}
-        run: |
-          set -euo pipefail
-          test -n "$PATCHES_TOKEN"
-          python3 - <<'PY'
-          import json
-          import os
-          import urllib.request
-
-          for branch in ('evolution-cnb-onyx618', 'evolution-cnb'):
-              request = urllib.request.Request(
-                  'https://api.github.com/repos/Loukious/crdroid_onyx_patches/git/ref/heads/' + branch,
-                  headers={
-                      'Authorization': 'Bearer ' + os.environ['PATCHES_TOKEN'],
-                      'Accept': 'application/vnd.github+json',
-                      'X-GitHub-Api-Version': '2022-11-28',
-                  },
-              )
-              with urllib.request.urlopen(request, timeout=25) as response:
-                  reference = json.load(response)
-              if reference.get('ref') != 'refs/heads/' + branch:
-                  raise SystemExit('Unexpected OTA feed branch')
-          print('OTA publishing token and both target branches are available')
-          PY
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          build_dir = Path('/home/loukious/Android/build-logs/rom-onyx-20261208T044029Z-XybIC5')
-          if (build_dir / 'build.exit').read_text().strip() != '0':
-              raise SystemExit('Local ROM build did not complete successfully')
-          product_out = Path(os.environ['ZIP']).parent
-          kernel = json.loads((product_out / 'obj/KERNEL_OBJ/onyx-source-build.json').read_text())
-          if (
-              kernel['source']['revision'] != '9b8c021b121bffde7ee2b5963c28017187ba8200'
-              or not kernel['kernel_release'].startswith('6.18.65-')
-              or kernel['variant']['id'] != 'balanced'
-              or kernel['feature_validation']['status'] != 'PASS'
-          ):
-              raise SystemExit('Unexpected local kernel build')
-          print('Completed local ROM build and Balanced 6.18.65 kernel verified')
-          PY
-          test "$(stat -c '%s' "$ZIP")" = 4975864473
-          echo 'cd7477c86752a49d49ba209c563675a98e51b2838ef960ea38d2bc877272b16a  '"$ZIP" | sha256sum -c -
-          metadata="$(unzip -p "$ZIP" META-INF/com/android/metadata)"
-          grep -qx 'pre-device=onyx' <<< "$metadata"
-          grep -qx 'ota-type=AB' <<< "$metadata"
-          grep -qx 'post-timestamp=1796709302' <<< "$metadata"
-          grep -qx 'post-security-patch-level=2026-12-01' <<< "$metadata"
-      - name: Upload verified package to SourceForge
+        run: python3 scripts/onyx-ota.py preview --state "$RUNNER_TEMP/onyx-ota.json"
+      - name: Upload and verify on SourceForge
+        if: ${{ !inputs.verify_only }}
         shell: bash
         env:
           SF_SSH_KEY: ${{ secrets.SF_SSH_KEY }}
           SF_USER: ${{ secrets.SF_USER }}
           SF_PROJECT: ${{ secrets.SF_PROJECT }}
-        run: |
-          set -euo pipefail
-          test -n "$SF_SSH_KEY"
-          test -n "$SF_USER"
-          test "$SF_PROJECT" = onyx-evox-loukious
-          umask 077
-          KEY="$(mktemp)"
-          HOSTS="$(mktemp)"
-          BATCH="$(mktemp)"
-          trap 'rm -f "$KEY" "$HOSTS" "$BATCH"' EXIT
-          printf '%s\n' "$SF_SSH_KEY" > "$KEY"
-          printf '%s\n' 'frs.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC' > "$HOSTS"
-          DEST="/home/frs/project/$SF_PROJECT/$ROM_NAME"
-          printf 'put "%s" "%s.uploading"\nrename "%s.uploading" "%s"\nput "%s.sha256sum" "%s.sha256sum"\n' "$ZIP" "$DEST" "$DEST" "$DEST" "$ZIP" "$DEST" > "$BATCH"
-          sftp -b "$BATCH" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOSTS" -o ConnectTimeout=25 -o ServerAliveInterval=30 -i "$KEY" "$SF_USER@frs.sourceforge.net"
-          printf 'ls -l "%s"\n' "$DEST" > "$BATCH"
-          sftp -b "$BATCH" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOSTS" -o ConnectTimeout=25 -i "$KEY" "$SF_USER@frs.sourceforge.net"
-          echo "SourceForge upload complete: https://sourceforge.net/projects/$SF_PROJECT/files/$ROM_NAME/download"
-      - name: Publish the OTA feed and changelog
+        run: python3 scripts/onyx-ota.py upload --state "$RUNNER_TEMP/onyx-ota.json"
+      - name: Publish the OTA feeds and changelogs
+        if: ${{ !inputs.verify_only }}
         shell: bash
         env:
           PATCHES_TOKEN: ${{ secrets.PATCHES_TOKEN }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import base64
-          import json
-          import os
-          from pathlib import Path
-          import re
-          import time
-          import urllib.error
-          import urllib.request
-
-          SLUG = 'Loukious/crdroid_onyx_patches'
-          # Older installed ROMs keep the legacy branch URL in their Updater APK.
-          BRANCHES = ('evolution-cnb-onyx618', 'evolution-cnb')
-          EXPECTED_NAME = 'EvolutionX-17.0-20261208-onyx-12.5-Unofficial.zip'
-          EXPECTED_SIZE = 4975864473
-          EXPECTED_SHA256 = 'cd7477c86752a49d49ba209c563675a98e51b2838ef960ea38d2bc877272b16a'
-          EXPECTED_TIMESTAMP = 1796709302
-          FEED_PATH = 'ota/onyx.json'
-          CHANGELOG_PATH = 'changelogs/onyx.txt'
-          TITLE = 'Evolution X 17.0 — POCO F7 (onyx) — unofficial builds by Loukious'
-          OLD_TITLE = 'Evolution X 16.0 — POCO F7 (onyx) — unofficial builds by Loukious'
-          FORUM = 'https://github.com/Loukious/crave_aosp_builder/discussions'
-          CHANGELOG_ENTRY = (
-              '2026-12-08 (12.5)\n'
-              '- Update to Evolution X 12.5 and sync the latest platform sources.\n'
-              '- Improve notification shade scrolling and Quick Settings expansion,\n'
-              '  including when the charging pulse is active.\n'
-              '- Fix an Onyx auto-brightness deadlock that could restart Android.\n\n'
-          )
-
-          class GitHubError(RuntimeError):
-              def __init__(self, status, method, path):
-                  self.status = status
-                  super().__init__(f'GitHub API {method} {path} failed with HTTP {status}')
-
-          def api(token, method, path, data=None):
-              body = None if data is None else json.dumps(data).encode()
-              request = urllib.request.Request(
-                  'https://api.github.com/' + path,
-                  data=body,
-                  method=method,
-                  headers={
-                      'Authorization': 'Bearer ' + token,
-                      'Accept': 'application/vnd.github+json',
-                      'Content-Type': 'application/json',
-                      'X-GitHub-Api-Version': '2022-11-28',
-                  },
-              )
-              try:
-                  with urllib.request.urlopen(request, timeout=25) as response:
-                      return json.load(response)
-              except urllib.error.HTTPError as error:
-                  raise GitHubError(error.code, method, path) from None
-
-          def product_item(zip_path, rom_name):
-              if rom_name != EXPECTED_NAME or zip_path.name != EXPECTED_NAME:
-                  raise ValueError('Unexpected local OTA filename')
-              if zip_path.stat().st_size != EXPECTED_SIZE:
-                  raise ValueError('Local OTA size changed after verification')
-              products = json.loads((zip_path.parent / 'onyx.json').read_text())['response']
-              if not isinstance(products, list) or len(products) != 1:
-                  raise ValueError('Expected exactly one generated product metadata item')
-              product = products[0]
-              expected = {
-                  'filename': EXPECTED_NAME,
-                  'size': EXPECTED_SIZE,
-                  'sha256': EXPECTED_SHA256,
-                  'timestamp': EXPECTED_TIMESTAMP,
-                  'version': '12.5',
-                  'buildtype': 'userdebug',
-              }
-              if any(product.get(key) != value for key, value in expected.items()):
-                  raise ValueError('Generated product metadata differs from the verified OTA')
-              if not re.fullmatch(r'[0-9a-f]{32}', product.get('md5', '')):
-                  raise ValueError('Generated product metadata has no valid MD5')
-              item = {key: product[key] for key in (*expected, 'md5')}
-              item.update({
-                  'maintainer': 'Loukious',
-                  'oem': 'Xiaomi',
-                  'device': 'POCO F7',
-                  'download': 'https://downloads.sourceforge.net/project/onyx-evox-loukious/' + rom_name,
-                  'forum': FORUM,
-                  'firmware': 'https://sourceforge.net/projects/onyx-evox-loukious/files/',
-                  'paypal': 'https://buymeacoffee.com/loukious',
-                  'github': 'Loukious',
-                  'os_sdk_level': 37,
-                  'os_patch_level': '2026-12-01',
-              })
-              return item
-
-          def prepare_feed(previous, item):
-              feed = json.loads(previous)
-              history = feed.get('response')
-              if not isinstance(history, list) or any(
-                  not isinstance(entry, dict) or not isinstance(entry.get('timestamp'), int)
-                  for entry in history
-              ):
-                  raise ValueError('Unexpected existing OTA feed structure')
-              retained = [entry for entry in history if
-                          entry.get('sha256') != item['sha256'] and
-                          entry.get('filename') != item['filename']]
-              feed['response'] = sorted([item, *retained],
-                                        key=lambda entry: entry['timestamp'], reverse=True)
-              return json.dumps(feed, indent=2, ensure_ascii=False) + '\n'
-
-          def prepare_changelog(previous):
-              if previous.startswith(OLD_TITLE + '\n'):
-                  previous = TITLE + previous[len(OLD_TITLE):]
-              if CHANGELOG_ENTRY in previous:
-                  return previous
-              headings = list(re.finditer(r'(?m)^(\d{4}-\d{2}-\d{2}) \([^\n]+\)$', previous))
-              insertion = next((match.start() for match in headings
-                                if match.group(1) <= '2026-12-08'), len(previous))
-              prefix, suffix = previous[:insertion], previous[insertion:]
-              if not prefix:
-                  prefix = TITLE + '\n' + FORUM + '\n\n'
-              elif not prefix.endswith('\n\n'):
-                  prefix = prefix.rstrip('\n') + '\n\n'
-              return prefix + CHANGELOG_ENTRY + suffix
-
-          def text_at(token, path, revision):
-              content = api(token, 'GET', f'repos/{SLUG}/contents/{path}?ref={revision}')
-              if content.get('encoding') != 'base64':
-                  raise ValueError('Unsupported GitHub file encoding: ' + path)
-              return base64.b64decode(content['content']).decode()
-
-          def publish_branch(token, item, branch):
-              for attempt in range(4):
-                  base = api(token, 'GET', f'repos/{SLUG}/git/ref/heads/{branch}')['object']['sha']
-                  commit = api(token, 'GET', f'repos/{SLUG}/git/commits/{base}')
-                  old_feed = text_at(token, FEED_PATH, base)
-                  old_changelog = text_at(token, CHANGELOG_PATH, base)
-                  replacements = {
-                      FEED_PATH: (old_feed, prepare_feed(old_feed, item)),
-                      CHANGELOG_PATH: (old_changelog, prepare_changelog(old_changelog)),
-                  }
-                  changes = {path: new for path, (old, new) in replacements.items() if old != new}
-                  if not changes:
-                      print(f'Verified OTA and changelog are already published on {branch}')
-                      return
-                  entries = []
-                  for path, content in changes.items():
-                      blob = api(token, 'POST', f'repos/{SLUG}/git/blobs', {
-                          'content': base64.b64encode(content.encode()).decode(),
-                          'encoding': 'base64',
-                      })
-                      entries.append({'path': path, 'mode': '100644', 'type': 'blob', 'sha': blob['sha']})
-                  tree = api(token, 'POST', f'repos/{SLUG}/git/trees', {
-                      'base_tree': commit['tree']['sha'], 'tree': entries,
-                  })
-                  identity = {'name': 'onyx-ci', 'email': 'ci@users.noreply.github.com'}
-                  published = api(token, 'POST', f'repos/{SLUG}/git/commits', {
-                      'message': 'ota: onyx local build 2026-12-08 (12.5)',
-                      'tree': tree['sha'], 'parents': [base],
-                      'author': identity, 'committer': identity,
-                  })
-                  try:
-                      api(token, 'PATCH', f'repos/{SLUG}/git/refs/heads/{branch}', {
-                          'sha': published['sha'], 'force': False,
-                      })
-                  except GitHubError as error:
-                      if error.status not in (409, 422) or attempt == 3:
-                          raise
-                      print('OTA branch changed concurrently; merging into its latest commit')
-                      time.sleep(attempt + 1)
-                      continue
-                  print('OTA feed and changelog published: https://github.com/' + SLUG + '/commit/' + published['sha'])
-                  print('OTA feed: https://raw.githubusercontent.com/' + SLUG + '/' + branch + '/' + FEED_PATH)
-                  return
-              raise RuntimeError('Could not publish OTA feed after concurrent updates')
-
-          def main():
-              token = os.environ['PATCHES_TOKEN']
-              if not token:
-                  raise ValueError('PATCHES_TOKEN is required to publish the OTA feed')
-              item = product_item(Path(os.environ['ZIP']), os.environ['ROM_NAME'])
-              for branch in BRANCHES:
-                  publish_branch(token, item, branch)
-
-          if __name__ == '__main__':
-              try:
-                  main()
-              except Exception as error:
-                  raise SystemExit(str(error)) from None
-          PY
+        run: python3 scripts/onyx-ota.py publish --state "$RUNNER_TEMP/onyx-ota.json"
+      - name: Publish GitHub Release announcement
+        if: ${{ inputs.github_release && !inputs.verify_only }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/onyx-ota.py announce --state "$RUNNER_TEMP/onyx-ota.json"

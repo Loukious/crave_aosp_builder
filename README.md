@@ -84,6 +84,37 @@ Ensure you have no random spaces before or after
 
 (If the runner is offline still, trigger "Start/Restart Selfhosted Runner" workflow to force-restart the selfhosted runner)
 
+## Publish a local Onyx OTA
+
+Stage a completed `m evolution` build on the Linux host running the temporary
+GitHub runner. Write the changes for this build in a text file. The publisher
+adds the dated changelog heading from the build metadata.
+
+```sh
+python3 scripts/onyx-ota.py stage \
+  --product-out /path/to/rom/out/target/product/onyx \
+  --build-dir /path/to/build-logs/rom-onyx-build-id \
+  --changelog /path/to/release-notes.txt
+```
+
+The command prints the build ID and SHA-256. The staging root defaults to
+`~/Android/onyx-ota-staging`. For a custom path, set the
+`ONYX_OTA_STAGING_ROOT` environment variable during staging and the matching
+repository Actions variable.
+
+Register the ephemeral Linux runner with the `onyx-ota-local` label, then
+dispatch the existing workflow with the values printed by the staging command.
+
+```sh
+gh workflow run publish-local-onyx-ota.yml -R Loukious/crave_aosp_builder \
+  --ref main -f build_id='BUILD_ID_FROM_STAGING' -f sha256='SHA256_FROM_STAGING'
+```
+
+Each publish checks the mirrored ZIP and checksum, updates both OTA feeds
+and changelogs, and creates a GitHub Release with the changelog, SourceForge
+link and checksum. Use `-f verify_only=true` to check the staged ZIP and preview
+both feeds. Use `-f github_release=false` to publish just the OTA.
+
 ## Required Secrets
 ### CRAVE_USERNAME (Required)
 This is the email you signed up to crave with 
