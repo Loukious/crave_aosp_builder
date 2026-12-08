@@ -50,7 +50,7 @@ jobs:
           import os
           from pathlib import Path
 
-          build_dir = Path('/home/loukious/Android/build-logs/rom-onyx-rom-onyx-20261208T044029Z-XybIC5')
+          build_dir = Path('/home/loukious/Android/build-logs/rom-onyx-20261208T044029Z-XybIC5')
           if (build_dir / 'build.exit').read_text().strip() != '0':
               raise SystemExit('Local ROM build did not complete successfully')
           product_out = Path(os.environ['ZIP']).parent
